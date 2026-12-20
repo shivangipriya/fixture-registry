@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixture Registry — provenance, splits and leakage checks for an eval set</title>
+<style>
+  :root{
+    --ink:#151a17; --muted:#5b6560; --line:#dfe4e0; --bg:#fafbf9; --card:#fff;
+    --accent:#3d5a3d; --accent-soft:#e9f0e9; --bad:#a32d2d; --bad-soft:#fbeceb; --warn:#8a5a00; --warn-soft:#fdf3e0;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  header{padding:26px 28px 18px;border-bottom:1px solid var(--line);background:var(--card)}
+  .kicker{font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
+  h1{font-size:23px;margin:0 0 6px;letter-spacing:-.2px}
+  .lede{margin:0;color:var(--muted);max-width:76ch}
+  main{padding:22px 28px 60px;max-width:1180px}
+  .grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;align-items:start}
+  @media(max-width:900px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+  .card h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}
+  textarea{width:100%;padding:8px 9px;border:1px solid var(--line);border-radius:7px;font-family:var(--mono);font-size:12.5px;min-height:140px;resize:vertical;background:#fff}
+  button{font:inherit;border-radius:7px;border:1px solid var(--line);background:#fff;padding:8px 13px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .hint{font-size:12.5px;color:var(--muted);margin:8px 0 0}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0 0 14px}
+  .stat{border:1px solid var(--line);border-radius:8px;padding:10px 11px;background:#fff}
+  .stat .n{font-family:var(--mono);font-size:20px}
+  .stat .l{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+  .banner{border-radius:9px;padding:12px 14px;border:1px solid var(--line);margin:0 0 14px;background:#f4f5f7}
+  .banner b{display:block;font-size:16px;margin-bottom:3px}
+  .banner p{margin:0;font-size:13px;color:var(--muted)}
+  .banner.bad{background:var(--bad-soft);border-color:#efc9c6}
+  .banner.warn{background:var(--warn-soft);border-color:#f0dcb6}
+  .banner.good{background:var(--accent-soft);border-color:#c8dcc8}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+  td.mono{font-family:var(--mono);font-size:12px}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;border:1px solid var(--line);color:var(--muted)}
+  .tag.bad{background:var(--bad-soft);border-color:#efc9c6;color:var(--bad)}
+  .tag.warn{background:var(--warn-soft);border-color:#f0dcb6;color:var(--warn)}
+  .empty-note{color:var(--muted);font-size:13.5px;border:1px dashed var(--line);border-radius:8px;padding:16px;background:#fcfcfc}
+  .stack>*+*{margin-top:14px}
+  footer{padding:0 28px 40px;color:var(--muted);font-size:12.5px;max-width:1180px}
+</style>
+</head>
+<body>
+<header>
+  <p class="kicker">Fixture registry · built for the AI Evaluation &amp; Data Engineer role</p>
+  <h1>Fixture Registry</h1>
+  <p class="lede">An evaluation set is only worth what its provenance is worth. This registry keeps every fixture's source, permission, capture date and expected result beside it, then checks the things that quietly invalidate a result: missing provenance, duplicate IDs, eval rows that also sit in training, and categories with no coverage at all.</p>
+</header>
+
+<main>
+<div class="grid">
+  <section class="stack">
+    <div class="card">
+      <h2>1 · Fixtures</h2>
+      <p class="hint" style="margin:0 0 8px">One row per fixture: <span class="mono">id, split, source, permission, captured, expected, text, tags</span>. <span class="mono">split</span> is <span class="mono">train</span>, <span class="mono">tune</span> or <span class="mono">eval</span>. <span class="mono">text</span> is the document or prompt the fixture is built from; it is used only for leakage checks. Commas inside a field are not supported — keep fields single-line.</p>
+      <textarea id="csv" spellcheck="false" placeholder="id,split,source,permission,captured,expected,text,tags
+fx-001,eval,partner-catalog,internal-approved,2026-12-01,module description mentions prerequisites,Introduction to Statistics covers descriptive measures,metadata
+fx-002,train,partner-catalog,internal-approved,2026-12-01,module description mentions prerequisites,Introduction to Statistics covers descriptive measures,metadata"></textarea>
+      <div class="row">
+        <button class="primary" id="check">Check registry</button>
+        <button id="export">Export registry (JSON)</button>
+        <button id="clear">Clear</button>
+      </div>
+      <p class="hint">Runs in the tab. Nothing is uploaded.</p>
+    </div>
+
+    <div class="card">
+      <h2>3 · Problems found</h2>
+      <div id="issues"><p class="empty-note">Each issue names the fixture and the rule it broke, so a fix is a decision rather than a hunt.</p></div>
+    </div>
+  </section>
+
+  <section class="stack">
+    <div class="card">
+      <h2>2 · Registry health</h2>
+      <div id="banner" class="banner"><b>Nothing checked yet</b><p>Paste fixtures and press Check registry.</p></div>
+      <div class="stats">
+        <div class="stat"><div class="n" id="s-total">—</div><div class="l">Fixtures</div></div>
+        <div class="stat"><div class="n" id="s-eval">—</div><div class="l">Eval rows</div></div>
+        <div class="stat"><div class="n" id="s-leak">—</div><div class="l">Leaks</div></div>
+      </div>
+      <div id="coverage"></div>
+    </div>
+  </section>
+</div>
+</main>
+
+<footer>Built by Shivangi Priya. The rule this tool enforces: a missing result is reported as missing, never filled in to make a number look complete.</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function parse(txt){
+  return txt.trim().split(/\r?\n/).filter(Boolean).map(l=>{
+    const p = l.split(",").map(x=>x.trim());
+    return {id:p[0]||"", split:(p[1]||"").toLowerCase(), source:p[2]||"", permission:p[3]||"",
+            captured:p[4]||"", expected:p[5]||"", text:p[6]||"", tags:(p[7]||"").split("|").filter(Boolean)};
+  }).filter(r=>r.id && r.id.toLowerCase()!=="id");
+}
+
+const tokens = s => new Set(String(s||"").toLowerCase().replace(/[^a-z0-9\s]/g," ").split(/\s+/).filter(w=>w.length>2));
+function jaccard(a,b){
+  const A=tokens(a), B=tokens(b);
+  if(!A.size || !B.size) return 0;
+  let inter=0; A.forEach(t=>{ if(B.has(t)) inter++; });
+  return inter/(A.size+B.size-inter);
+}
+
+$("#check").onclick = () => {
+  const rows = parse($("#csv").value);
+  const banner=$("#banner"), issues=$("#issues"), cov=$("#coverage");
+  if(!rows.length){
+    banner.className="banner"; banner.innerHTML='<b>Nothing to check</b><p>Add fixtures in the format <span class="mono">id,split,source,permission,captured,expected,text,tags</span>.</p>';
+    $("#s-total").textContent=$("#s-eval").textContent=$("#s-leak").textContent="—";
+    issues.innerHTML='<p class="empty-note">No fixtures yet.</p>'; cov.innerHTML=""; return;
+  }
+
+  const problems=[];
+  const seen={};
+  rows.forEach(r=>{
+    if(seen[r.id]) problems.push({id:r.id, rule:"duplicate ID", detail:"two fixtures share this ID; the second silently overwrites the first in any lookup"});
+    seen[r.id]=true;
+    if(!r.split) problems.push({id:r.id, rule:"no split", detail:"not marked train, tune or eval"});
+    if(!r.source) problems.push({id:r.id, rule:"no source", detail:"provenance missing: nobody can say where this came from"});
+    if(!r.permission) problems.push({id:r.id, rule:"no permission", detail:"no record of the right to use it"});
+    if(!r.captured) problems.push({id:r.id, rule:"no capture date", detail:"cannot tell whether the fixture predates the model"});
+    if(r.split==="eval" && !r.expected) problems.push({id:r.id, rule:"no expected result", detail:"an eval fixture with no expected result cannot fail, so it measures nothing"});
+  });
+
+  const leaks=[];
+  const evalRows = rows.filter(r=>r.split==="eval" && r.text);
+  const otherRows = rows.filter(r=>r.split!=="eval" && r.text);
+  evalRows.forEach(e=>{
+    otherRows.forEach(o=>{
+      const sim = jaccard(e.text,o.text);
+      if(sim>=0.8) leaks.push({id:e.id, other:o.id, sim:Math.round(sim*100)/100, otherSplit:o.split});
+    });
+  });
+
+  $("#s-total").textContent = rows.length;
+  $("#s-eval").textContent = rows.filter(r=>r.split==="eval").length;
+  $("#s-leak").textContent = leaks.length;
+
+  const hard = problems.filter(p=>["duplicate ID","no permission","no source"].includes(p.rule)).length;
+  banner.className = "banner " + (leaks.length || hard ? "bad" : problems.length ? "warn" : "good");
+  banner.innerHTML = `<b>${leaks.length||hard ? "Not ready to report on" : problems.length ? "Usable with gaps recorded" : "Registry clean"}</b>
+    <p>${rows.length} fixtures, ${rows.filter(r=>r.split==="eval").length} in the eval split. ${problems.length} rule problems, ${leaks.length} possible leaks between eval and train/tune.
+    ${leaks.length? "Eval rows that also appear in training inflate every score measured on them." : ""}</p>`;
+
+  const list = [...problems.map(p=>({...p, kind:"rule"})), ...leaks.map(l=>({id:l.id, rule:"eval/train overlap", detail:`shares ≥80% of its words with ${l.other} (${l.otherSplit}); similarity ${l.sim}`, kind:"leak"}))];
+  issues.innerHTML = list.length ? `<table><thead><tr><th>Fixture</th><th>Rule</th><th>Why it matters</th></tr></thead><tbody>` +
+    list.map(p=>`<tr><td class="mono">${esc(p.id)}</td><td>${p.kind==="leak"?'<span class="tag bad">eval/train overlap</span>':esc(p.rule)}</td><td>${esc(p.detail)}</td></tr>`).join("") +
+    `</tbody></table>` : '<p class="empty-note">No problems found on this registry. Provenance, permissions, dates and expected results are all present, and no eval fixture overlaps a training row.</p>';
+
+  const byTag={};
+  rows.forEach(r=>{ (r.tags.length?r.tags:["untagged"]).forEach(t=>{ byTag[t]=byTag[t]||{eval:0,total:0}; byTag[t].total++; if(r.split==="eval") byTag[t].eval++; }); });
+  cov.innerHTML = `<p class="hint" style="margin-top:2px"><b>Coverage by tag:</b> ` +
+    Object.keys(byTag).sort().map(t=>`${esc(t)} ${byTag[t].eval}/${byTag[t].total}`).join(" · ") +
+    `. A tag with zero eval rows is a category the set claims to cover and does not.</p>`;
+};
+
+$("#export").onclick = () => {
+  const rows = parse($("#csv").value);
+  if(!rows.length){ alert("Nothing to export."); return; }
+  const blob = new Blob([JSON.stringify({exported_at:new Date().toISOString(), fixtures:rows}, null, 2)], {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "fixture-registry.json"; a.click();
+  URL.revokeObjectURL(a.href);
+};
+$("#clear").onclick = () => { $("#csv").value=""; $("#check").click(); };
+</script>
+</body>
+</html>
